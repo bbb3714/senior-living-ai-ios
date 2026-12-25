@@ -1,0 +1,47 @@
+name: iOS Foundation - Verify Build
+
+# Manual, unsigned, no Apple account, no deployment, no signing secrets.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-foundation-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify Xcode and iOS SDK
+        shell: bash
+        run: bash tools/check-xcode.sh
+
+      - name: Run native URL policy tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc SeniorLivingAI/AppSecurity.swift tests/NavigationPolicyTests.swift -o "$RUNNER_TEMP/slai-policy-tests"
+          "$RUNNER_TEMP/slai-policy-tests"
+
+      - name: Compile unsigned iPhone and iPad application
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project SeniorLivingAI.xcodeproj -scheme SeniorLivingAI \
+            -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/slai-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          test -d "$RUNNER_TEMP/slai-build/Build/Products/Debug-iphonesimulator/SeniorLivingAI.app"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$RUNNER_TEMP/slai-build/Build/Products/Debug-iphonesimulator/SeniorLivingAI.app/Info.plist"
+          echo "Unsigned simulator build successful. This is not an iPhone-installable package."
