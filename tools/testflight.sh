@@ -86,6 +86,17 @@ codesign -d --entitlements :- "$temp/SeniorLivingAI.xcarchive/Products/Applicati
   echo "Archive is missing the production APNs entitlement." >&2; exit 1;
 }
 
+app_path="$temp/SeniorLivingAI.xcarchive/Products/Applications/SeniorLivingAI.app"
+python3 - "$app_path/Info.plist" <<'PYARCHIVE'
+import plistlib, sys
+p=plistlib.load(open(sys.argv[1], 'rb'))
+assert set(p.get("UIBackgroundModes", [])) == {"voip", "audio"}, "Native calling background modes missing"
+assert p.get("CFBundleShortVersionString") == "0.9.11", "Unexpected app version"
+PYARCHIVE
+test -d "$app_path/Frameworks/WebRTC.framework" || {
+  echo "The native media framework was not embedded." >&2; exit 1;
+}
+
 python3 - "$temp/ExportOptions.plist" "$APPLE_TEAM_ID" "$profile_name" "$bundle" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as f:

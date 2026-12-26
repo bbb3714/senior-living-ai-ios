@@ -23,6 +23,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     // Best-effort snapshot privacy. This does not suspend, reauthenticate or
     // reload the authenticated web session when the phone is unlocked.
     func sceneWillResignActive(_ scene: UIScene) {
+        NativeCalls.shared.sceneInactive()
         guard let window = window, privacyCover == nil else { return }
         let cover = UIView(frame: window.bounds)
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -51,6 +52,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         DispatchQueue.main.async { [weak self] in
             (self?.window?.rootViewController as? DashboardViewController)?.refreshIOSPush(renewToken: true)
             (self?.window?.rootViewController as? DashboardViewController)?.openPendingIOSNotification()
+            NativeCalls.shared.sceneActive()
         }
     }
 }

@@ -1,3 +1,7 @@
+# v0.9.9.2 / iOS TestFlight 0.9.11 — Native incoming calls
+
+Read **IOS_NATIVE_CALLING_GUIDE.md** first. This is an upgrade to the existing repository and provisioned app, not a new project. The previous documentation below is historical. Run the unsigned Verify Build before using signing secrets or enabling the server preview. The existing alert/Android paths remain separate. A pinned native WebRTC binary dependency is new and needs export-compliance review.
+
 # v0.9.9.1 — iPhone message notifications (TestFlight version 0.9.10)
 
 This is the **upgrade** to an existing repository and Apple app. Do not re-enroll or create a new App ID. Read IOS_PUSH_NOTIFICATIONS_GUIDE.md (included in this source package) first. Use the same repository, certificate and App Store Connect API secrets; update only the distribution profile secret after enabling the Push Notifications capability. The APNs server key belongs only on the WordPress host. The original foundation setup below is retained for reference; for this release the hosted runner is macos-26-intel and the production APNs entitlement is required.

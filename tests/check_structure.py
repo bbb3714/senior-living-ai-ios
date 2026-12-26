@@ -14,7 +14,7 @@ for f in app.glob('*.swift'):
     assert f'path = "{f.name}"' in project
     assert f'/* build {f.name} */' in project
 assert 'PRODUCT_BUNDLE_IDENTIFIER = com.seniorlivingai.app;' in project
-assert 'MARKETING_VERSION = 0.9.10;' in project
+assert 'MARKETING_VERSION = 0.9.11;' in project
 assert 'IPHONEOS_DEPLOYMENT_TARGET = 16.0;' in project
 assert 'TARGETED_DEVICE_FAMILY = "1,2";' in project
 assert 'DEVELOPMENT_TEAM =' not in project
@@ -33,7 +33,7 @@ assert info['CFBundleIdentifier']=='$(PRODUCT_BUNDLE_IDENTIFIER)'
 assert info['CFBundleShortVersionString']=='$(MARKETING_VERSION)'
 assert 'NSCameraUsageDescription' in info and 'NSMicrophoneUsageDescription' in info
 assert 'NSAppTransportSecurity' not in info
-assert 'UIBackgroundModes' not in info
+assert set(info['UIBackgroundModes'])=={'voip','audio'}
 for asset in ['AppIcon.appiconset','AppMark.imageset']:
     entries=json.loads((app/'Assets.xcassets'/asset/'Contents.json').read_text())
     for image in entries['images']:assert (app/'Assets.xcassets'/asset/image['filename']).is_file()
@@ -69,7 +69,7 @@ assert 'UserDefaults' not in push and 'URLSession' not in push
 assert 'aps-environment' in (root/'tools/testflight.sh').read_text()
 for token in ('URLCredential(trust:', 'NSAllowsArbitraryLoads', 'addScriptMessageHandler', 'registerForRemoteNotifications', 'PKPushRegistry', 'CXProvider'):
     assert token not in controller+scene+security
-print("PASS static HTTPS restrictions, no native auth bridge, safe retry, confirm, user permission prompts and no unrestricted auth bridge or native VoIP capability")
+print("PASS static HTTPS restrictions, no native auth bridge, safe retry, confirm, user permission prompts and no unrestricted auth bridge")
 
 for name in ('ios-build','ios-testflight'):
     workflow=yaml.load((root/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)

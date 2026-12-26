@@ -17,6 +17,12 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
     private var pushLastSucceeded = false
     private var pushTimer: Timer?
     private var routingPush = false
+    private var callContext = false
+    private var callAvailable = false
+    private var callChecking = false
+    private var callLastSync: Date?
+    private var callSyncing = false
+    private var callSyncAgain = false
 
     private var isDashboardPage: Bool {
         guard let parts = AppSecurity.appComponents(webView?.url) else { return false }
@@ -33,7 +39,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         if (!marker || !settings) return false;
         settings.hidden = false;
         const old = document.querySelector('.slai-pwa-availability');
-        if (old) old.textContent = 'iPhone message notifications use Apple notification settings. Native incoming calls will be added separately.';
+        if (old) old.textContent = 'iPhone message notifications use Apple notification settings. Incoming calls use the separate call settings.';
         return true;
         """
     private static let pushSyncScript = """
@@ -68,6 +74,83 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         """
 
 
+    private static let callContextScript = """
+        if (location.origin !== 'https://exrid.ca' ||
+            location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return 'unknown';
+        const marker = document.querySelector('[data-slai-ios-call]');
+        const settings = document.querySelector('[data-slai-ios-call-settings]');
+        const status = document.querySelector('[data-slai-ios-call-status]');
+        if (!marker || !settings || !status) return 'unknown';
+        settings.hidden = false;
+        status.textContent = marker.dataset.enabled === '1' ? label : 'Native calls are not enabled by your administrator.';
+        return marker.dataset.enabled === '1' ? 'enabled' : 'disabled';
+        """
+    private static let callSyncScript = """
+        if (location.origin !== 'https://exrid.ca' ||
+            location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return '';
+        const marker = document.querySelector('[data-slai-ios-call]');
+        const status = document.querySelector('[data-slai-ios-call-status]');
+        if (!marker || !status || marker.dataset.enabled !== '1') return '';
+        const url = new URL(marker.dataset.url, location.href);
+        const route = '/slai/v1/ios-call/device';
+        if (url.origin !== location.origin || url.username || url.password ||
+            !(url.pathname === '/wp-json' + route ||
+              (url.pathname === '/' && url.searchParams.get('rest_route') === route))) return '';
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(url, {
+            method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+            headers:{'Content-Type':'application/json','X-WP-Nonce':marker.dataset.nonce},
+            body:JSON.stringify({token,secret}),signal:controller.signal
+          });
+          const data = await response.json();
+          if (!response.ok || !/^[a-f0-9]{32}$/.test(data.binding || '')) throw Error('unavailable');
+          status.textContent = 'Incoming calls enabled on this iPhone.';
+          return data.binding;
+        } catch (_) {
+          status.textContent = 'Call registration pending. Reopen the app to retry.';
+          return '';
+        } finally { clearTimeout(timer); }
+        """
+
+    func setNativeCall(_ id: String?) {
+        guard isViewLoaded, isDashboardPage else { return }
+        webView.callAsyncJavaScript("if(location.origin==='https://exrid.ca'){document.documentElement.dataset.slaiIosNativeCall=id;window.dispatchEvent(new Event('slai-push-call'));}", arguments: ["id": id ?? ""], in: nil, in: .defaultClient) { _ in }
+    }
+    func refreshIOSCalls(force: Bool = false) {
+        guard isViewLoaded, didDisplayPage, isDashboardPage, !webView.isLoading,
+              UIApplication.shared.applicationState == .active else { return }
+        if callChecking || callSyncing { if force { callSyncAgain = true }; return }
+        let native = NativeCalls.shared
+        let label = native.enabled ? (native.registered ? "Incoming calls enabled on this iPhone." : "Connecting to Apple incoming calls…") : "Incoming calls are off. Use Manage iPhone calls to enable."
+        callChecking = true
+        let page = pushPageGeneration
+        webView.callAsyncJavaScript(Self.callContextScript, arguments:["label":label], in:nil, in:.defaultClient) { [weak self] result in
+            guard let self = self else { return }
+            self.callChecking = false
+            guard page == self.pushPageGeneration, self.isDashboardPage else { if self.callSyncAgain { self.callSyncAgain = false; self.refreshIOSCalls(force:true) }; return }
+            let state: String
+            if case .success(let value) = result { state = value as? String ?? "unknown" } else { state = "unknown" }
+            self.callContext = state != "unknown"; self.callAvailable = state == "enabled"
+            if state == "disabled" && native.enabled { native.signedOut() }
+            let again = self.callSyncAgain; self.callSyncAgain = false
+            guard self.callAvailable, let req = native.registration() else { return }
+            if !force && !again, let last = self.callLastSync, Date().timeIntervalSince(last) < (native.registered ? 300 : 45) { return }
+            self.callSyncing = true; self.callLastSync = Date()
+            self.webView.callAsyncJavaScript(Self.callSyncScript, arguments:["token":req.token,"secret":req.secret], in:nil, in:.defaultClient) { [weak self] result in
+                guard let self = self else { return }
+                self.callSyncing = false
+                if case .success(let value) = result, let binding = value as? String, !binding.isEmpty {
+                    native.registered(binding:binding,token:req.token,secret:req.secret,generation:req.generation)
+                }
+                let retry = self.callSyncAgain || page != self.pushPageGeneration
+                self.callSyncAgain = false
+                if retry { self.refreshIOSCalls(force:true) }
+            }
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Brand.background
@@ -75,7 +158,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         // are copied from Safari, Android, Keychain or the WordPress database.
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        configuration.applicationNameForUserAgent = "SeniorLivingAI-iOS/0.9.10"
+        configuration.applicationNameForUserAgent = "SeniorLivingAI-iOS/0.9.11"
         configuration.allowsInlineMediaPlayback = true
         // Do not relax WebKit's gesture requirement to enable silent autoplay.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
@@ -123,6 +206,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
             launchPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
         PushNotifications.shared.dashboard = self
+        NativeCalls.shared.dashboard = self
         pushTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshIOSPush() }
         }
@@ -130,6 +214,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func refreshIOSPush(renewToken: Bool = false) {
+        refreshIOSCalls(force: renewToken)
         guard isViewLoaded, didDisplayPage, isDashboardPage, !webView.isLoading,
               UIApplication.shared.applicationState == .active, !pushCheckingContext else { return }
         pushCheckingContext = true
@@ -185,7 +270,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
             if (location.origin !== 'https://exrid.ca' ||
                 location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return false;
             if (document.querySelector('dialog[open]')) return false;
-            if (!['message', 'residence_message'].includes(kind)) return false;
+            if (!['message', 'residence_message', 'missed'].includes(kind)) return false;
             // Fixed in-page route already used by the authenticated dashboard.
             location.hash = '#slai-push-' + kind;
             return true;
@@ -201,6 +286,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pushPageGeneration += 1
+        callContext = false; callAvailable = false; callLastSync = nil
         pushContext = false
         pushCheckingContext = false
         pushLastSync = nil
@@ -267,6 +353,13 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
             decisionHandler(AppSecurity.canLoadSubframe(action.request.url) ? .allow : .cancel)
             return
         }
+        if action.request.url?.absoluteString == "slai-ios-calls://settings",
+           action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+           isDashboardPage, AppSecurity.isAppPage(action.sourceFrame.request.url), callContext {
+            decisionHandler(.cancel)
+            if presentedViewController == nil { NativeCalls.shared.presentSettings(from:self, available:callAvailable) }
+            return
+        }
         if action.request.url?.absoluteString == "slai-ios-settings://notifications",
            action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
            isDashboardPage, AppSecurity.isAppPage(action.sourceFrame.request.url), pushContext {
@@ -321,8 +414,11 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         guard AppSecurity.isAppPage(webView.url) else { return }
         // Ignore late completion after an explicit failure, until a retry.
         if awaitingLaunch || launchPanel.isHidden { showPage() }
+        if !isDashboardPage && (NativeCalls.shared.enabled || NativeCalls.shared.registered) { NativeCalls.shared.signedOut() }
+        setNativeCall(NativeCalls.shared.activeID)
         refreshIOSPush(renewToken: true)
         openPendingIOSNotification()
+        NativeCalls.shared.sceneActive()
     }
 
     private func navigationFailed(_ navigation: WKNavigation?, error: Error) {
@@ -380,7 +476,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
                                       message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: signingOut ? "Stay signed in" : "Cancel", style: .cancel) { _ in completionHandler(false) })
         alert.addAction(UIAlertAction(title: signingOut ? "Sign out" : "OK", style: signingOut ? .destructive : .default) { _ in
-            if signingOut { PushNotifications.shared.signedOut() }
+            if signingOut { PushNotifications.shared.signedOut(); NativeCalls.shared.signedOut() }
             completionHandler(true)
         })
         present(alert, animated: true)

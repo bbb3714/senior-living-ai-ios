@@ -3,7 +3,7 @@ import UserNotifications
 
 /// Production alert notifications only. APNs tokens are held in memory and
 /// sent from the authenticated, isolated WKWebView context; no native password,
-/// bearer session, PushKit or CallKit is introduced.
+/// bearer session, or call credentials are used here.
 @MainActor
 final class PushNotifications {
     static let shared = PushNotifications()
@@ -69,7 +69,7 @@ final class PushNotifications {
     }
 
     func receivedTap(_ kind: String, identifier: String) {
-        guard ["message", "residence_message"].contains(kind),
+        guard ["message", "residence_message", "missed"].contains(kind),
               !handledTaps.contains(identifier) else { return }
         handledTaps.append(identifier)
         if handledTaps.count > 20 { handledTaps.removeFirst() }
