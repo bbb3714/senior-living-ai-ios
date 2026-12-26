@@ -1,3 +1,7 @@
+# v0.9.9.1 — iPhone message notifications (TestFlight version 0.9.10)
+
+This is the **upgrade** to an existing repository and Apple app. Do not re-enroll or create a new App ID. Read IOS_PUSH_NOTIFICATIONS_GUIDE.md (included in this source package) first. Use the same repository, certificate and App Store Connect API secrets; update only the distribution profile secret after enabling the Push Notifications capability. The APNs server key belongs only on the WordPress host. The original foundation setup below is retained for reference; for this release the hosted runner is macos-26-intel and the production APNs entitlement is required.
+
 # Senior Living AI v0.9.9 — iOS Foundation Preview
 
 This is a standalone Xcode source project for iPhone and iPad. It deliberately

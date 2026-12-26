@@ -46,6 +46,8 @@ python3 - "$temp/profile.plist" <<'PY'
 import datetime, plistlib, sys
 with open(sys.argv[1], 'rb') as f:
     p=plistlib.load(f)
+if p['Entitlements'].get('aps-environment') != 'production':
+    raise SystemExit("Enable Push Notifications on the App ID, regenerate the App Store Connect profile, and replace APPLE_PROFILE_BASE64.")
 if p.get('ProvisionedDevices') or p.get('ProvisionsAllDevices') or p['Entitlements'].get('get-task-allow', False):
     raise SystemExit("Use an App Store Connect distribution provisioning profile.")
 expiry=p['ExpirationDate']
@@ -78,6 +80,11 @@ xcodebuild -project SeniorLivingAI.xcodeproj -scheme SeniorLivingAI \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" PROVISIONING_PROFILE_SPECIFIER="$profile_name" \
   CURRENT_PROJECT_VERSION="$build_number" archive
+
+codesign -d --entitlements :- "$temp/SeniorLivingAI.xcarchive/Products/Applications/SeniorLivingAI.app" > "$temp/signed-entitlements.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :aps-environment' "$temp/signed-entitlements.plist")" == "production" ]] || {
+  echo "Archive is missing the production APNs entitlement." >&2; exit 1;
+}
 
 python3 - "$temp/ExportOptions.plist" "$APPLE_TEAM_ID" "$profile_name" "$bundle" <<'PY'
 import plistlib, sys

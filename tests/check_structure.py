@@ -14,11 +14,13 @@ for f in app.glob('*.swift'):
     assert f'path = "{f.name}"' in project
     assert f'/* build {f.name} */' in project
 assert 'PRODUCT_BUNDLE_IDENTIFIER = com.seniorlivingai.app;' in project
-assert 'MARKETING_VERSION = 0.9.9;' in project
+assert 'MARKETING_VERSION = 0.9.10;' in project
 assert 'IPHONEOS_DEPLOYMENT_TARGET = 16.0;' in project
 assert 'TARGETED_DEVICE_FAMILY = "1,2";' in project
 assert 'DEVELOPMENT_TEAM =' not in project
-assert 'CODE_SIGN_ENTITLEMENTS' not in project
+assert project.count('CODE_SIGN_ENTITLEMENTS = SeniorLivingAI/SeniorLivingAI.entitlements;')==2
+assert plistlib.loads((app/'SeniorLivingAI.entitlements').read_bytes())=={'aps-environment':'$(SLAI_APS_ENVIRONMENT)'}
+assert 'SLAI_APS_ENVIRONMENT = production;' in project and 'SLAI_APS_ENVIRONMENT = development;' in project
 scheme=ET.parse(root/'SeniorLivingAI.xcodeproj/xcshareddata/xcschemes/SeniorLivingAI.xcscheme')
 for elem in scheme.findall('.//BuildableReference'):
     assert elem.attrib['BlueprintIdentifier'] in ids
@@ -57,9 +59,17 @@ assert 'forMainFrameOnly: true' in controller
 assert '30_000_000_000' in controller and 'Task.isCancelled' in controller
 assert 'sceneDidBecomeActive' in scene and '.load(' not in scene
 assert 'privacyCover?.removeFromSuperview()' in scene
+push=(app/'PushNotifications.swift').read_text()
+delegate=(app/'AppDelegate.swift').read_text()
+assert 'registerForRemoteNotifications()' in push and 'requestAuthorization(options:' in push
+assert 'didRegisterForRemoteNotificationsWithDeviceToken' in delegate and 'UNUserNotificationCenterDelegate' in delegate
+assert 'in: nil, in: .defaultClient' in controller
+assert 'slai_kind' in delegate and 'UNNotificationDefaultActionIdentifier' in delegate
+assert 'UserDefaults' not in push and 'URLSession' not in push
+assert 'aps-environment' in (root/'tools/testflight.sh').read_text()
 for token in ('URLCredential(trust:', 'NSAllowsArbitraryLoads', 'addScriptMessageHandler', 'registerForRemoteNotifications', 'PKPushRegistry', 'CXProvider'):
     assert token not in controller+scene+security
-print("PASS static HTTPS restrictions, no native auth bridge, safe retry, confirm, user permission prompts and no native push/call capability")
+print("PASS static HTTPS restrictions, no native auth bridge, safe retry, confirm, user permission prompts and no unrestricted auth bridge or native VoIP capability")
 
 for name in ('ios-build','ios-testflight'):
     workflow=yaml.load((root/'.github/workflows'/f'{name}.yml').read_text(),Loader=yaml.BaseLoader)
@@ -67,7 +77,7 @@ for name in ('ios-build','ios-testflight'):
     assert workflow['permissions']=={'contents':'read'}
     job=next(iter(workflow['jobs'].values()))
     assert job['if']=="github.ref == 'refs/heads/main'"
-    assert job['runs-on']=='macos-26'
+    assert job['runs-on']=='macos-26-intel'
     assert job['timeout-minutes'] in ('20','30')
     for step in job['steps']:
         if 'uses' in step:assert step['uses']=='actions/checkout@v4' and step['with']['persist-credentials']=='false'

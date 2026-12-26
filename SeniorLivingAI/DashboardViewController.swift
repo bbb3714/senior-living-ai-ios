@@ -8,6 +8,65 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
     private var openingNavigation: WKNavigation?
     private var awaitingLaunch = false
     private var didDisplayPage = false
+    private var pushPageGeneration = 0
+    private var pushContext = false
+    private var pushCheckingContext = false
+    private var pushSyncInFlight = false
+    private var pushSyncAgain = false
+    private var pushLastSync: Date?
+    private var pushLastSucceeded = false
+    private var pushTimer: Timer?
+    private var routingPush = false
+
+    private var isDashboardPage: Bool {
+        guard let parts = AppSecurity.appComponents(webView?.url) else { return false }
+        return [AppSecurity.dashboardPath, AppSecurity.dashboardPath + "/"].contains(parts.percentEncodedPath)
+    }
+
+    // No arbitrary script-message bridge: native controls the only JS entry
+    // points, uses an isolated world and never reads WordPress credentials.
+    private static let pushContextScript = """
+        if (location.origin !== 'https://exrid.ca' ||
+            location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return false;
+        const marker = document.querySelector('[data-slai-ios-push]');
+        const settings = document.querySelector('[data-slai-ios-settings]');
+        if (!marker || !settings) return false;
+        settings.hidden = false;
+        const old = document.querySelector('.slai-pwa-availability');
+        if (old) old.textContent = 'iPhone message notifications use Apple notification settings. Native incoming calls will be added separately.';
+        return true;
+        """
+    private static let pushSyncScript = """
+        if (location.origin !== 'https://exrid.ca' ||
+            location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return 'unavailable';
+        const marker = document.querySelector('[data-slai-ios-push]');
+        const status = document.querySelector('[data-slai-ios-status]');
+        if (!marker || !status) return 'unavailable';
+        status.textContent = label;
+        if (!token) return 'waiting';
+        const url = new URL(marker.dataset.url, location.href);
+        const route = '/slai/v1/ios-push/device';
+        if (url.origin !== location.origin || url.username || url.password ||
+            !(url.pathname === '/wp-json' + route ||
+              (url.pathname === '/' && url.searchParams.get('rest_route') === route))) return 'unavailable';
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(url, {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+            headers: {'Content-Type': 'application/json', 'X-WP-Nonce': marker.dataset.nonce},
+            body: JSON.stringify({token, enabled}), signal: controller.signal
+          });
+          const data = await response.json();
+          if (!response.ok || data.registered !== enabled) throw Error('unavailable');
+          status.textContent = enabled ? 'Notifications enabled on this iPhone.' : label;
+          return 'ok';
+        } catch (_) {
+          status.textContent = enabled ? 'Notification connection pending. Reopen the app to retry.' : label;
+          return 'retry';
+        } finally { clearTimeout(timer); }
+        """
+
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -16,7 +75,7 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         // are copied from Safari, Android, Keychain or the WordPress database.
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        configuration.applicationNameForUserAgent = "SeniorLivingAI-iOS/0.9.9"
+        configuration.applicationNameForUserAgent = "SeniorLivingAI-iOS/0.9.10"
         configuration.allowsInlineMediaPlayback = true
         // Do not relax WebKit's gesture requirement to enable silent autoplay.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
@@ -63,7 +122,89 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
             launchPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             launchPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
+        PushNotifications.shared.dashboard = self
+        pushTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshIOSPush() }
+        }
         openDashboard()
+    }
+
+    func refreshIOSPush(renewToken: Bool = false) {
+        guard isViewLoaded, didDisplayPage, isDashboardPage, !webView.isLoading,
+              UIApplication.shared.applicationState == .active, !pushCheckingContext else { return }
+        pushCheckingContext = true
+        let generation = pushPageGeneration
+        webView.callAsyncJavaScript(Self.pushContextScript, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self = self, generation == self.pushPageGeneration else { return }
+            self.pushCheckingContext = false
+            guard self.isDashboardPage, case .success(let value) = result, (value as? Bool) == true else { self.pushContext = false; return }
+            self.pushContext = true
+            PushNotifications.shared.refresh(askPermission: true, renewToken: renewToken)
+            self.syncIOSPush(force: renewToken)
+        }
+    }
+
+    func syncIOSPush(force: Bool = false) {
+        guard pushContext, isDashboardPage, !webView.isLoading,
+              UIApplication.shared.applicationState == .active else { return }
+        if pushSyncInFlight { if force { pushSyncAgain = true }; return }
+        if !force, let last = pushLastSync, Date().timeIntervalSince(last) < (pushLastSucceeded ? 300 : 45) { return }
+        let push = PushNotifications.shared
+        let label: String
+        #if DEBUG
+        label = "Apple notifications require the TestFlight build."
+        #else
+        if push.authorization == .denied { label = "Notifications are off. Use Manage iPhone notifications to enable them." }
+        else if push.authorization == .notDetermined { label = "Allow notifications when iPhone asks." }
+        else if push.registrationFailed { label = "Apple registration unavailable. Reopen the app to retry." }
+        else { label = "Connecting to Apple notifications…" }
+        #endif
+        let generation = pushPageGeneration
+        pushSyncInFlight = true
+        pushLastSync = Date()
+        let usableToken = push.authorization == .notDetermined ? "" : (push.token ?? "")
+        webView.callAsyncJavaScript(Self.pushSyncScript,
+            arguments: ["token": usableToken, "enabled": push.enabled, "label": label],
+            in: nil, in: .defaultClient) { [weak self] result in
+                guard let self = self else { return }
+                if generation == self.pushPageGeneration, case .success(let value) = result { self.pushLastSucceeded = (value as? String) == "ok" } else { self.pushLastSucceeded = false }
+                self.pushSyncInFlight = false
+                let again = self.pushSyncAgain || generation != self.pushPageGeneration
+                self.pushSyncAgain = false
+                if again { self.syncIOSPush(force: true) }
+            }
+    }
+
+    func openPendingIOSNotification() {
+        guard isViewLoaded, didDisplayPage, isDashboardPage, !webView.isLoading, !routingPush,
+              UIApplication.shared.applicationState == .active, let kind = PushNotifications.shared.pendingKind else { return }
+        // Only a fixed local category is routed; the dashboard still authenticates
+        // and loads current authorized conversations. Never replay POST or navigate
+        // to a payload URL. If another dialog/call is active, keep that UI intact.
+        let script = """
+            if (location.origin !== 'https://exrid.ca' ||
+                location.pathname.replace(/\\/$/, '') !== '/senior-living-ai-dashboard') return false;
+            if (document.querySelector('dialog[open]')) return false;
+            if (!['message', 'residence_message'].includes(kind)) return false;
+            // Fixed in-page route already used by the authenticated dashboard.
+            location.hash = '#slai-push-' + kind;
+            return true;
+            """
+        routingPush = true
+        PushNotifications.shared.pendingKind = nil
+        webView.callAsyncJavaScript(script, arguments: ["kind": kind], in: nil, in: .defaultClient) { [weak self] _ in
+            guard let self = self else { return }
+            self.routingPush = false
+            self.openPendingIOSNotification()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pushPageGeneration += 1
+        pushContext = false
+        pushCheckingContext = false
+        pushLastSync = nil
+        pushLastSucceeded = false
     }
 
     // Retry always issues a known safe GET. Never reload a submitted form.
@@ -126,6 +267,15 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
             decisionHandler(AppSecurity.canLoadSubframe(action.request.url) ? .allow : .cancel)
             return
         }
+        if action.request.url?.absoluteString == "slai-ios-settings://notifications",
+           action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+           isDashboardPage, AppSecurity.isAppPage(action.sourceFrame.request.url), pushContext {
+            decisionHandler(.cancel)
+            if let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
+                UIApplication.shared.open(settings)
+            }
+            return
+        }
         guard AppSecurity.canNavigate(action.request.url) else {
             decisionHandler(.cancel)
             rejectNavigation()
@@ -171,6 +321,8 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         guard AppSecurity.isAppPage(webView.url) else { return }
         // Ignore late completion after an explicit failure, until a retry.
         if awaitingLaunch || launchPanel.isHidden { showPage() }
+        refreshIOSPush(renewToken: true)
+        openPendingIOSNotification()
     }
 
     private func navigationFailed(_ navigation: WKNavigation?, error: Error) {
@@ -227,7 +379,10 @@ final class DashboardViewController: UIViewController, WKNavigationDelegate, WKU
         let alert = UIAlertController(title: signingOut ? "Sign out?" : "Senior Living AI",
                                       message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: signingOut ? "Stay signed in" : "Cancel", style: .cancel) { _ in completionHandler(false) })
-        alert.addAction(UIAlertAction(title: signingOut ? "Sign out" : "OK", style: signingOut ? .destructive : .default) { _ in completionHandler(true) })
+        alert.addAction(UIAlertAction(title: signingOut ? "Sign out" : "OK", style: signingOut ? .destructive : .default) { _ in
+            if signingOut { PushNotifications.shared.signedOut() }
+            completionHandler(true)
+        })
         present(alert, animated: true)
     }
 

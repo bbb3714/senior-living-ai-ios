@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -11,6 +12,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         newWindow.rootViewController = DashboardViewController()
         window = newWindow
         newWindow.makeKeyAndVisible()
+        if let response = connectionOptions.notificationResponse,
+           response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let request = response.notification.request
+            let kind = request.content.userInfo["slai_kind"] as? String ?? ""
+            PushNotifications.shared.receivedTap(kind, identifier: request.identifier)
+        }
     }
 
     // Best-effort snapshot privacy. This does not suspend, reauthenticate or
@@ -41,5 +48,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         privacyCover?.removeFromSuperview()
         privacyCover = nil
+        DispatchQueue.main.async { [weak self] in
+            (self?.window?.rootViewController as? DashboardViewController)?.refreshIOSPush(renewToken: true)
+            (self?.window?.rootViewController as? DashboardViewController)?.openPendingIOSNotification()
+        }
     }
 }
